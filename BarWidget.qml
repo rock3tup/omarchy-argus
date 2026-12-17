@@ -210,7 +210,7 @@ Panel {
     switch (key) {
       case "cpu": return {
         value: Model.fmtPct(d.cpuPct),
-        sub: (isFinite(d.cpuTempC) ? Model.fmtTemp(d.cpuTempC) + " · " : "") + (d.cpuMhz > 0 ? (d.cpuMhz / 1000).toFixed(1) + " GHz" : ""),
+        sub: (isFinite(d.cpuTempC) ? Model.fmtTemp(d.cpuTempC) + " · " : "") + Model.fmtCpuFreqMhz(d.cpuMhz),
         values: histFor(d.cpuHist, "cpu"), maxValue: 100, heat: true
       }
       case "ram": return {
@@ -1462,7 +1462,7 @@ Panel {
 
                 DetailRow {
                   label: "Frequency"
-                  value: Service.cpuMhz > 0 ? (Service.cpuMhz / 1000).toFixed(2) + " GHz" : ""
+                  value: Model.fmtCpuFreqMhz(Service.cpuMhz)
                 }
 
                 DetailRow {

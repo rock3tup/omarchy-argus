@@ -253,7 +253,10 @@ function cpuTopoGroups(topo) {
       groups.push(byL3[l3Key])
     }
     var g = byL3[l3Key]
-    var coreKey = String(t.core)
+    // Same core_id with a different rated ceiling is a different core
+    // (Apple E/P clusters whose core_ids restart when older kernels expose
+    // no cluster_id), not an SMT sibling.
+    var coreKey = String(t.core) + "|" + String(t.maxKhz || 0)
     if (!(coreKey in g._byCore)) {
       g._byCore[coreKey] = { cpus: [], eff: peak > 0 && t.maxKhz > 0 && t.maxKhz < peak * 0.85 }
       g.cores.push(g._byCore[coreKey])
@@ -284,7 +287,15 @@ function cpuTopoGroups(topo) {
   return { groups: groups, smt: smt, hybrid: hybrid }
 }
 
-// Average current clock of a group's threads, in GHz text ("4.52 GHz").
+// CPU clock text from MHz: >= 1 GHz with two decimals ("4.46 GHz"),
+// below 1 GHz as whole MHz ("912 MHz").
+function fmtCpuFreqMhz(mhz) {
+  if (!isFinite(mhz) || mhz <= 0) return ""
+  if (mhz >= 1000) return (mhz / 1000).toFixed(2) + " GHz"
+  return Math.round(mhz) + " MHz"
+}
+
+// Average current clock of a group's threads, as formatted GHz/MHz text.
 function groupFreqText(group, freqs) {
   if (!group || !freqs) return ""
   var sum = 0, n = 0
@@ -295,7 +306,7 @@ function groupFreqText(group, freqs) {
     }
   }
   if (n === 0) return ""
-  return (sum / n / 1e6).toFixed(2) + " GHz"
+  return fmtCpuFreqMhz(sum / n / 1000)
 }
 
 // NETPHYS lines are interface names with a backing physical device; used
@@ -2283,6 +2294,7 @@ if (typeof module !== "undefined") {
     parseCpuTopo: parseCpuTopo,
     parseCpuFreq: parseCpuFreq,
     cpuTopoGroups: cpuTopoGroups,
+    fmtCpuFreqMhz: fmtCpuFreqMhz,
     groupFreqText: groupFreqText,
     procDisplay: procDisplay,
     parseBattery: parseBattery,

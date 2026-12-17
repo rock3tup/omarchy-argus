@@ -114,8 +114,17 @@ if (!CI) {
       assert.strictEqual(liveGroups.hybrid, true, "live M4 topology is hybrid")
       assert.strictEqual(liveGroups.groups.length, 2)
       assert.deepStrictEqual(liveGroups.groups.map(g => g.cores.length).sort(), [4, 6])
-      assert.ok(liveGroups.groups.some(g => g.label === "Performance cluster"))
-      assert.ok(liveGroups.groups.some(g => g.label === "Efficiency cluster"))
+      const livePerf = liveGroups.groups.find(g => g.label === "Performance cluster")
+      const liveEff = liveGroups.groups.find(g => g.label === "Efficiency cluster")
+      assert.ok(livePerf && liveEff)
+      const freqMhz = text => {
+        const m = /^([\d.]+) (GHz|MHz)$/.exec(text)
+        return m ? Number(m[1]) * (m[2] === "GHz" ? 1000 : 1) : NaN
+      }
+      const perfMhz = freqMhz(Model.groupFreqText(livePerf, sample.cpuFreq))
+      const effMhz = freqMhz(Model.groupFreqText(liveEff, sample.cpuFreq))
+      assert.ok(perfMhz > 0 && perfMhz <= 4464.5, "live P-cluster average within M4 max 4.464 GHz (got " + perfMhz + ")")
+      assert.ok(effMhz > 0 && effMhz <= 2892.5, "live E-cluster average within M4 max 2.892 GHz (got " + effMhz + ")")
     }
   }
 }
@@ -432,6 +441,33 @@ assert.deepStrictEqual(clusterOnly.groups.map(g => g.label), ["Cluster 0", "Clus
 assert.strictEqual(Model.cpuTopoGroups([]).groups.length, 0, "no topology, no groups")
 assert.strictEqual(Model.groupFreqText(dualCcd.groups[0], Model.parseCpuFreq(["0|4400000", "4|4600000", "1|4500000", "5|4500000"])), "4.50 GHz")
 assert.strictEqual(Model.groupFreqText(dualCcd.groups[0], {}), "")
+// Each cluster averages only its own threads; maxed P cores must read
+// 4.46 GHz, not the 17.86 GHz sum or a doubled 8.93 GHz.
+const m4Freqs = Model.parseCpuFreq([
+  "0|4464000", "1|2892000", "2|2892000", "3|2892000", "4|2892000",
+  "5|2892000", "6|2892000", "7|4464000", "8|4464000", "9|4464000"
+])
+assert.strictEqual(Model.groupFreqText(pCluster, m4Freqs), "4.46 GHz")
+assert.strictEqual(Model.groupFreqText(eCluster, m4Freqs), "2.89 GHz")
+// A slow P cluster formats as whole MHz, and never changes the E cluster.
+const m4SlowP = Model.parseCpuFreq([
+  "0|912000", "1|2892000", "2|2892000", "3|2892000", "4|2892000",
+  "5|2892000", "6|2892000", "7|912000", "8|912000", "9|912000"
+])
+assert.strictEqual(Model.groupFreqText(pCluster, m4SlowP), "912 MHz")
+assert.strictEqual(Model.groupFreqText(eCluster, m4SlowP), "2.89 GHz")
+// Missing or non-positive entries are skipped; the rest still average.
+assert.strictEqual(Model.groupFreqText(pCluster, Model.parseCpuFreq(["0|4464000", "7|0", "8|-5"])), "4.46 GHz")
+assert.strictEqual(Model.groupFreqText(pCluster, Model.parseCpuFreq(["0|0", "7|0", "8|0", "9|0"])), "")
+// Shared frequency formatter: >= 1 GHz keeps two decimals; below 1 GHz
+// is whole MHz (btop-like, never "0.91 GHz").
+assert.strictEqual(Model.fmtCpuFreqMhz(912), "912 MHz")
+assert.strictEqual(Model.fmtCpuFreqMhz(999), "999 MHz")
+assert.strictEqual(Model.fmtCpuFreqMhz(1000), "1.00 GHz")
+assert.strictEqual(Model.fmtCpuFreqMhz(2892), "2.89 GHz")
+assert.strictEqual(Model.fmtCpuFreqMhz(4464), "4.46 GHz")
+assert.strictEqual(Model.fmtCpuFreqMhz(0), "")
+assert.strictEqual(Model.fmtCpuFreqMhz(NaN), "")
 if (!CI) {
   assert.ok(sample.cpuTopo.length > 1, "live topology parsed")
   assert.ok(Model.cpuTopoGroups(sample.cpuTopo).groups.length > 0)
@@ -967,7 +1003,11 @@ assert.strictEqual(Model.fmtTemp(50), "50°", "unknown unit falls back to Celsiu
 assert.strictEqual(Model.tempSuffix(), "°")
 if (!CI) {
   const livePower = Model.parseSample(execSync("bash " + script + " dynamic").toString()).power
-  assert.ok(livePower.domains.length > 0 || livePower.restricted, "live RAPL present or honestly restricted")
+  const fsys = require("fs")
+  const hasRapl = fsys.existsSync("/sys/class/powercap") &&
+    fsys.readdirSync("/sys/class/powercap").some(n => n.startsWith("intel-rapl"))
+  assert.ok(livePower.domains.length > 0 || livePower.restricted || !hasRapl,
+    "live RAPL present, honestly restricted, or absent on this SoC")
 }
 
 // Per-process GPU: fdinfo clients dedupe, aggregate per (pid, card), and
@@ -1134,6 +1174,14 @@ console.log("fixtures:", fixtures.join(" "))
   const m1 = Model.parseSample(fs.readFileSync(path.join(fixturesDir, "apple-m1-asahi.txt"), "utf8"))
   assert.strictEqual(m1.cpuName, "Icestorm-M1 + Firestorm-M1", "ARM clusters joined")
   assert.ok(Number.isNaN(Model.cpuTemp(m1.temps)), "Apple board sensors are not a CPU temperature")
+  // Older Asahi fixtures have no cluster_id, so core_ids restart across the
+  // E/P clusters. Different ceilings mean different cores, not SMT siblings.
+  const m1LegacyGroups = Model.cpuTopoGroups(m1.cpuTopo)
+  assert.strictEqual(m1LegacyGroups.smt, false, "restarted Apple core_ids are not SMT")
+  assert.strictEqual(m1LegacyGroups.hybrid, true)
+  assert.strictEqual(m1LegacyGroups.groups.length, 1)
+  assert.strictEqual(m1LegacyGroups.groups[0].cores.length, 8)
+  assert.strictEqual(m1LegacyGroups.groups[0].cores.filter(c => c.eff).length, 4)
 
   // Apple Silicon hwmon: the SoC die zone is the CPU temperature; when the
   // kernel does not expose it, fall back to the PMP aggregate die hotspot,
