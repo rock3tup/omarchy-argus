@@ -183,6 +183,21 @@ if [ "$mode" != "dynamic" ]; then
   for c in /sys/class/drm/card[0-9] /sys/class/drm/card[0-9][0-9]; do
     d="$c/device"
     [ -d "$d" ] || continue
+    # Apple AGX has no PCI device for lspci; name it from the Mac model.
+    if [ -e "$d/agx_stats" ]; then
+      soc=""
+      if [ -r /proc/device-tree/model ]; then
+        model=$(tr -d '\0' < /proc/device-tree/model 2>/dev/null)
+        # "Apple Mac mini (M4, 2024)" → "M4"; "(M3 Max, 2024)" → "M3 Max".
+        soc=$(printf '%s\n' "$model" | sed -n 's/.*(\(M[0-9][0-9]*[^,)]*\).*/\1/p' | sed 's/[[:space:]]*$//')
+      fi
+      if [ -n "$soc" ]; then
+        echo "${c##*/card}|Apple $soc GPU"
+      else
+        echo "${c##*/card}|Apple GPU"
+      fi
+      continue
+    fi
     pci=$(basename "$(readlink -f "$d")" 2>/dev/null)
     name=$(lspci -s "$pci" 2>/dev/null | head -1 | cut -d: -f3- | sed 's/^[[:space:]]*//')
     [ -n "$name" ] && echo "${c##*/card}|$name"
@@ -328,6 +343,28 @@ fi
 echo '###GPU'
 for c in /sys/class/drm/card[0-9] /sys/class/drm/card[0-9][0-9]; do
   d="$c/device"
+  # Apple AGX: utilization in agx_stats, memory in gpu_memory; no temp,
+  # power, or GTT counters. "unsupported"/stale values read as idle (0).
+  if [ -e "$d/agx_stats" ]; then
+    busy=""; vram_used=""; vram_total=""
+    if [ -r "$d/agx_stats" ]; then
+      while read -r key val _ || [ -n "$key" ]; do
+        if [ "$key" = "util_device_percent" ]; then
+          case "$val" in ''|*[!0-9]*) ;; *) busy=$val ;; esac
+        fi
+      done < "$d/agx_stats"
+    fi
+    if [ -r "$d/gpu_memory" ]; then
+      while read -r key val _ || [ -n "$key" ]; do
+        case "$key" in
+          user_resident) case "$val" in ''|*[!0-9]*) ;; *) vram_used=$val ;; esac ;;
+          held_limit) case "$val" in ''|*[!0-9]*) ;; *) vram_total=$val ;; esac ;;
+        esac
+      done < "$d/gpu_memory"
+    fi
+    echo "${c##*/card}|${busy:-0}|${vram_used:-0}|${vram_total:-0}|||0|0|0"
+    continue
+  fi
   [ -r "$d/gpu_busy_percent" ] || continue
   busy=""; rline "$d/gpu_busy_percent" && busy=$REPLY
   vram_used=""; rline "$d/mem_info_vram_used" && vram_used=$REPLY

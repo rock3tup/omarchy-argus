@@ -87,6 +87,39 @@ if (sample.gpus.length > 0) {
   assert.ok(gpu.vramTotal >= 0)
   assert.ok(typeof gpu.name === "string", "gpu name attached from GPUNAMES")
 }
+// Hardware-gated Apple AGX checks: CI runners have no /sys/class/drm/card*
+// device/agx_stats, so this only runs on Apple Silicon.
+if (!CI) {
+  const fsys = require("fs")
+  const agxCandidates = fsys.existsSync("/sys/class/drm")
+    ? fsys.readdirSync("/sys/class/drm").filter(n => /^card\d+$/.test(n))
+      .map(n => "/sys/class/drm/" + n + "/device/agx_stats").filter(f => fsys.existsSync(f))
+    : []
+  if (agxCandidates.length > 0) {
+    assert.ok(sample.gpus.length > 0, "live Apple AGX GPU parsed")
+    const agx = sample.gpus.find(g => /^Apple( M\d.*)? GPU$/.test(g.name))
+    assert.ok(agx, "live Apple AGX has a name from GPUNAMES (got " + JSON.stringify(sample.gpus.map(g => g.name)) + ")")
+    assert.ok(isFinite(agx.busy) && agx.busy >= 0 && agx.busy <= 100, "live AGX utilization parsed")
+    assert.ok(agx.vramTotal > 0, "live AGX held_limit parsed")
+    assert.ok(agx.vramUsed > 0, "live AGX user_resident parsed")
+    assert.ok(Number.isNaN(agx.celsius), "live AGX temp unavailable")
+    const model = fsys.existsSync("/proc/device-tree/model")
+      ? fsys.readFileSync("/proc/device-tree/model", "utf8") : ""
+    if (/M4\b/.test(model)) {
+      assert.strictEqual(agx.name, "Apple M4 GPU", "M4 model name")
+      assert.ok(staticText.includes("|Apple M4 GPU"), "static GPUNAMES has Apple M4 GPU")
+      assert.ok(sample.cpuTopo.some(t => /^cluster:/.test(t.l3)), "live CPUTOPO uses cluster fallback")
+      const liveGroups = Model.cpuTopoGroups(sample.cpuTopo)
+      assert.strictEqual(liveGroups.smt, false, "live M4 topology is not SMT")
+      assert.strictEqual(liveGroups.hybrid, true, "live M4 topology is hybrid")
+      assert.strictEqual(liveGroups.groups.length, 2)
+      assert.deepStrictEqual(liveGroups.groups.map(g => g.cores.length).sort(), [4, 6])
+      assert.ok(liveGroups.groups.some(g => g.label === "Performance cluster"))
+      assert.ok(liveGroups.groups.some(g => g.label === "Efficiency cluster"))
+    }
+  }
+}
+
 const barData = {
   cpuPct: 12.4,
   cpuTemp: Model.cpuTemp(sample.temps),
@@ -158,6 +191,31 @@ assert.strictEqual(nvSample.gpus[0].name, "Radeon RX")
 assert.strictEqual(nvSample.gpus[0].powerW, 12, "amdgpu power µW → W")
 assert.strictEqual(nvSample.gpus[1].label, "GPU 0 (NVIDIA)")
 assert.strictEqual(nvSample.gpus[1].powerW, 45.2)
+
+// Apple AGX GPU: utilization and memory come from agx_stats/gpu_memory
+// rendered into the existing card line; temperature/power are unavailable
+// and stay NaN rather than inventing a zero reading.
+const appleGpuSample = Model.parseSample(
+  "###GPUNAMES\n0|Apple M4 GPU\n###GPU\n0|34|4128229936|8159010816|||0|0|0")
+assert.strictEqual(appleGpuSample.gpus.length, 1)
+assert.strictEqual(appleGpuSample.gpus[0].name, "Apple M4 GPU")
+assert.strictEqual(appleGpuSample.gpus[0].label, "GPU 0")
+assert.strictEqual(appleGpuSample.gpus[0].busy, 34)
+assert.strictEqual(appleGpuSample.gpus[0].vramUsed, 4128229936)
+assert.strictEqual(appleGpuSample.gpus[0].vramTotal, 8159010816)
+assert.strictEqual(appleGpuSample.gpus[0].apu, false)
+assert.strictEqual(Model.gpuMemUsed(appleGpuSample.gpus[0]), 4128229936)
+assert.strictEqual(Model.gpuMemTotal(appleGpuSample.gpus[0]), 8159010816)
+assert.ok(Number.isNaN(appleGpuSample.gpus[0].celsius), "AGX has no temperature sensor")
+assert.ok(Number.isNaN(appleGpuSample.gpus[0].powerW), "AGX has no power sensor")
+assert.strictEqual(Model.primaryGpu(appleGpuSample.gpus).name, "Apple M4 GPU")
+assert.strictEqual(Model.metricValue("gpu", { gpu: appleGpuSample.gpus[0] }), "34%")
+assert.ok(Model.metricValue("vram", { gpu: appleGpuSample.gpus[0] }).includes("%"), "vram metric uses AGX pool")
+// GPU names live in the static half; dynamic ticks parsed with the static
+// context must keep them.
+const gpuCtx = Model.parseSample("###GPUNAMES\n0|Apple M4 GPU\n###HOST\nbox\n")
+const gpuCtxDynamic = Model.parseSample("###GPU\n0|34|4128229936|8159010816|||0|0|0", gpuCtx)
+assert.strictEqual(gpuCtxDynamic.gpus[0].name, "Apple M4 GPU", "GPU name carried through static context")
 
 // GPU display names from lspci: the last bracket wins unless it is a bare
 // vendor tag — "[AMD/ATI] Phoenix1" must yield the chip, not the vendor.
