@@ -1042,6 +1042,20 @@ console.log("fixtures:", fixtures.join(" "))
   // Apple Silicon has two clusters; lscpu names both, once each.
   const m1 = Model.parseSample(fs.readFileSync(path.join(fixturesDir, "apple-m1-asahi.txt"), "utf8"))
   assert.strictEqual(m1.cpuName, "Icestorm-M1 + Firestorm-M1", "ARM clusters joined")
+  assert.ok(Number.isNaN(Model.cpuTemp(m1.temps)), "Apple board sensors are not a CPU temperature")
+
+  // Apple Silicon hwmon: the SoC die zone is the CPU temperature; when the
+  // kernel does not expose it, fall back to the PMP aggregate die hotspot,
+  // then the SoC die / CPU cluster sensors inside macsmc_hwmon.
+  const appleTemp = lines => Model.cpuTemp(Model.parseSample("###TEMP\n" + lines).temps)
+  assert.ok(Math.abs(appleTemp("macsmc_soc_die||51300|\napple_pmp|PMP aggregate die hotspot|56000|\nmacsmc_hwmon|SoC die Tp01|49000|\nnvme|Composite|34000|APPLE SSD\n") - 51.3) < 0.001,
+    "macsmc_soc_die is the Apple Silicon CPU temperature")
+  assert.ok(Math.abs(appleTemp("apple_pmp|PMP aggregate die hotspot|56250|\napple_pmp|Ta000m|49000|\nmacsmc_hwmon|SoC die Tp01|51000|\n") - 56.25) < 0.001,
+    "PMP aggregate die hotspot is the fallback")
+  assert.ok(Math.abs(appleTemp("macsmc_hwmon|SoC die Te05|47000|\nmacsmc_hwmon|SoC die Tp1B|52000|\nmacsmc_hwmon|NAND Flash Temperature|35000|\nmacsmc_hwmon|SMC TCMb|54000|\n") - 52) < 0.001,
+    "hottest SoC die sensor in macsmc_hwmon is the fallback")
+  assert.ok(Math.abs(appleTemp("macsmc_hwmon|SMC TCMb|54000|\nmacsmc_hwmon|SMC TCMz|55000|\nmacsmc_hwmon|NAND Flash Temperature|35000|\n") - 55) < 0.001,
+    "hottest CPU cluster sensor in macsmc_hwmon is the last fallback")
 }
 
 // Remote arguments survive the remote shell's word splitting.

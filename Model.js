@@ -1058,11 +1058,21 @@ function ioRates(prevIo, io, elapsedSec, models, links) {
 }
 
 // The CPU package temperature: k10temp Tctl (AMD), coretemp package
-// (Intel), or the first CPU-ish chip we can find.
+// (Intel), cpu_thermal (Raspberry Pi), Apple Silicon's SoC die zone
+// (macsmc_soc_die), or the first CPU-ish chip we can find.
 function cpuTemp(temps) {
   var fallback = NaN
+  var apple = { die: NaN, pmp: NaN, smcDie: NaN, smcCluster: NaN }
+  function keepApple(key, value) {
+    if (isFinite(value) && (!isFinite(apple[key]) || value > apple[key])) apple[key] = value
+  }
   for (var i = 0; i < temps.length; i++) {
     var t = temps[i]
+    var label = String(t.label || "").trim()
+    if (t.chip === "macsmc_soc_die") keepApple("die", t.celsius)
+    else if (t.chip === "apple_pmp" && label === "PMP aggregate die hotspot") keepApple("pmp", t.celsius)
+    else if (t.chip === "macsmc_hwmon" && /^SoC die /.test(label)) keepApple("smcDie", t.celsius)
+    else if (t.chip === "macsmc_hwmon" && /^SMC TCM/.test(label)) keepApple("smcCluster", t.celsius)
     if (t.chip === "k10temp" && t.label === "Tctl") return t.celsius
     if (t.chip === "zenpower" && t.label === "Tdie") return t.celsius
     if (t.chip === "coretemp" && /Package/.test(t.label)) return t.celsius
@@ -1072,6 +1082,10 @@ function cpuTemp(temps) {
       fallback = t.celsius
     }
   }
+  if (isFinite(apple.die)) return apple.die
+  if (isFinite(apple.pmp)) return apple.pmp
+  if (isFinite(apple.smcDie)) return apple.smcDie
+  if (isFinite(apple.smcCluster)) return apple.smcCluster
   return fallback
 }
 
