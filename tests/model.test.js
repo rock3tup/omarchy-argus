@@ -87,7 +87,6 @@ if (sample.gpus.length > 0) {
   assert.ok(gpu.vramTotal >= 0)
   assert.ok(typeof gpu.name === "string", "gpu name attached from GPUNAMES")
 }
-
 const barData = {
   cpuPct: 12.4,
   cpuTemp: Model.cpuTemp(sample.temps),
@@ -338,6 +337,40 @@ assert.strictEqual(hybridTopo.groups[0].label, "", "single domain stays unlabele
 assert.strictEqual(hybridTopo.hybrid, true)
 assert.strictEqual(hybridTopo.groups[0].cores[2].eff, true, "4.0 GHz core under a 5.5 GHz peak is an E-core")
 assert.strictEqual(hybridTopo.groups[0].cores[0].eff, false)
+
+// Apple Silicon: no shared_cpu_list on cache/index3, so sample.sh emits
+// cluster:<id> via topology/cluster_id. Core ids restart in each cluster
+// (0..3 on P, 0..5 on E) — duplicate ids across clusters are not SMT.
+const m4Topo = Model.parseCpuTopo([
+  "0|0|cluster:1|4464000", "1|0|cluster:0|2892000",
+  "2|1|cluster:0|2892000", "3|2|cluster:0|2892000",
+  "4|3|cluster:0|2892000", "5|4|cluster:0|2892000",
+  "6|5|cluster:0|2892000", "7|1|cluster:1|4464000",
+  "8|2|cluster:1|4464000", "9|3|cluster:1|4464000"
+])
+const m4Groups = Model.cpuTopoGroups(m4Topo)
+assert.strictEqual(m4Groups.groups.length, 2)
+assert.strictEqual(m4Groups.smt, false, "duplicate core_ids in separate clusters are not SMT")
+assert.strictEqual(m4Groups.hybrid, true)
+const pCluster = m4Groups.groups.find(g => g.label === "Performance cluster")
+const eCluster = m4Groups.groups.find(g => g.label === "Efficiency cluster")
+assert.ok(pCluster, "non-eff cluster labeled Performance cluster")
+assert.ok(eCluster, "eff cluster labeled Efficiency cluster")
+assert.strictEqual(pCluster.cores.length, 4)
+assert.strictEqual(eCluster.cores.length, 6)
+assert.ok(pCluster.cores.every(c => !c.eff))
+assert.ok(eCluster.cores.every(c => c.eff))
+assert.strictEqual(pCluster.cores.reduce((n, c) => n + c.cpus.length, 0), 4)
+assert.strictEqual(eCluster.cores.reduce((n, c) => n + c.cpus.length, 0), 6)
+assert.strictEqual(pCluster.cores.reduce((n, c) => n + c.cpus.length, 0)
+  + eCluster.cores.reduce((n, c) => n + c.cpus.length, 0), 10, "10 threads total")
+// Non-hybrid cluster chips get neutral "Cluster <id>" labels.
+const clusterOnly = Model.cpuTopoGroups(Model.parseCpuTopo([
+  "0|0|cluster:0|3000000", "1|1|cluster:1|3000000"
+]))
+assert.strictEqual(clusterOnly.hybrid, false)
+assert.strictEqual(clusterOnly.smt, false)
+assert.deepStrictEqual(clusterOnly.groups.map(g => g.label), ["Cluster 0", "Cluster 1"])
 assert.strictEqual(Model.cpuTopoGroups([]).groups.length, 0, "no topology, no groups")
 assert.strictEqual(Model.groupFreqText(dualCcd.groups[0], Model.parseCpuFreq(["0|4400000", "4|4600000", "1|4500000", "5|4500000"])), "4.50 GHz")
 assert.strictEqual(Model.groupFreqText(dualCcd.groups[0], {}), "")

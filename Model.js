@@ -233,7 +233,10 @@ function parseCpuFreq(lines) {
 
 // Groups for the CPU tab's core grid: [{ label, cores: [{ cpus, eff }] }].
 // One L3 domain renders unlabeled; several get "CCD n" (AMD's name for
-// them — the multi-L3 case in practice). Returns { groups, smt, hybrid }.
+// them — the multi-L3 case in practice). Apple Silicon has no L3
+// shared_cpu_list, so sample.sh falls back to "cluster:<id>" per cluster;
+// hybrid clusters get P/E names, plain cluster chips get "Cluster <id>".
+// Returns { groups, smt, hybrid }.
 function cpuTopoGroups(topo) {
   if (!topo || topo.length === 0) return { groups: [], smt: false, hybrid: false }
   var peak = 0
@@ -245,7 +248,7 @@ function cpuTopoGroups(topo) {
     var t = topo[i]
     var l3Key = t.l3 !== "" ? t.l3 : "all"
     if (!(l3Key in byL3)) {
-      byL3[l3Key] = { label: "", cores: [], _byCore: {} }
+      byL3[l3Key] = { label: "", _key: l3Key, cores: [], _byCore: {} }
       groups.push(byL3[l3Key])
     }
     var g = byL3[l3Key]
@@ -260,8 +263,22 @@ function cpuTopoGroups(topo) {
   var hybrid = false
   for (var gi = 0; gi < groups.length; gi++) {
     delete groups[gi]._byCore
-    if (groups.length > 1) groups[gi].label = "CCD " + gi
     for (var ci = 0; ci < groups[gi].cores.length; ci++) if (groups[gi].cores[ci].eff) hybrid = true
+  }
+  for (var gj = 0; gj < groups.length; gj++) {
+    var key = groups[gj]._key
+    delete groups[gj]._key
+    if (groups.length <= 1) continue
+    if (key.indexOf("cluster:") === 0) {
+      var clusterId = key.slice("cluster:".length)
+      var effCount = 0
+      for (var cj = 0; cj < groups[gj].cores.length; cj++) if (groups[gj].cores[cj].eff) effCount++
+      if (hybrid && effCount === groups[gj].cores.length) groups[gj].label = "Efficiency cluster"
+      else if (hybrid && effCount === 0) groups[gj].label = "Performance cluster"
+      else groups[gj].label = "Cluster " + clusterId
+    } else {
+      groups[gj].label = "CCD " + gj
+    }
   }
   return { groups: groups, smt: smt, hybrid: hybrid }
 }

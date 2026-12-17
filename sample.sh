@@ -206,6 +206,11 @@ if [ "$mode" != "dynamic" ]; then
     n=${c##*/cpu}
     core=""; rline "$c/topology/core_id" && core=$REPLY
     l3=""; rline "$c/cache/index3/shared_cpu_list" && l3=$REPLY
+    # Apple Silicon exposes no L3 shared_cpu_list; group by cluster_id.
+    if [ -z "$l3" ]; then
+      cluster=""; rline "$c/topology/cluster_id" && cluster=$REPLY
+      if [ -n "$cluster" ]; then l3="cluster:$cluster"; fi
+    fi
     maxf=""; rline "$c/cpufreq/cpuinfo_max_freq" && maxf=$REPLY
     echo "$n|$core|$l3|$maxf"
   done
