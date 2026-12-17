@@ -99,7 +99,7 @@ bindd = SUPER SHIFT, P, Processes, exec, sh -c 'omarchy-shell io.github.diegoplu
 ## Install
 
 ```bash
-omarchy plugin add https://github.com/diegopluna/omarchy-argus --enable
+omarchy plugin add https://github.com/rock3tup/omarchy-argus --enable
 ```
 
 `omarchy plugin update io.github.diegopluna.argus` pulls new versions.
